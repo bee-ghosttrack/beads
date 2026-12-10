@@ -174,6 +174,71 @@ func TestLabelRenameCommitsUpdatedAt(t *testing.T) {
 	}
 }
 
+// headTitle reads id's title as committed at HEAD.
+func headTitle(t *testing.T, ctx context.Context, store *DoltStore, id string) string {
+	t.Helper()
+	var title string
+	if err := store.db.QueryRowContext(ctx, "SELECT title FROM issues AS OF 'HEAD' WHERE id = ?", id).Scan(&title); err != nil {
+		t.Fatalf("read HEAD title for %s: %v", id, err)
+	}
+	return title
+}
+
+// TestLabelRenameWispOnlyLeavesDurableRowsUncommitted is the rename leg of
+// the bystander subtest in TestLabelEditsCommitUpdatedAt. A rename whose only
+// carriers are wisps writes nothing Dolt versions (the wisp tables are
+// dolt-ignored), so it must make no commit: staging issues for it would sweep
+// an unrelated uncommitted durable edit into the "bd: label rename" commit.
+// The mixed case pins the other side: one durable carrier is enough for the
+// commit to carry that carrier's advanced updated_at.
+func TestLabelRenameWispOnlyLeavesDurableRowsUncommitted(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx, cancel := testContext(t)
+	defer cancel()
+	store.SetVersionedHistoryEnabled(false)
+
+	seedAgedLabelIssue(t, ctx, store, "lrw-bystander", false)
+	seedAgedLabelIssue(t, ctx, store, "lrw-wisp-w", true, "wonly")
+	seedAgedLabelIssue(t, ctx, store, "lrw-wisp-m", true, "mixed")
+	seedAgedLabelIssue(t, ctx, store, "lrw-durable-m", false, "mixed")
+	if dirtyTables(t, store)["issues"] {
+		t.Fatalf("precondition: issues dirty after seeding")
+	}
+	if _, err := store.db.ExecContext(ctx, "UPDATE issues SET title = ? WHERE id = ?", "uncommitted edit", "lrw-bystander"); err != nil {
+		t.Fatalf("dirty bystander: %v", err)
+	}
+
+	renamed, _, _, err := store.RenameLabel(ctx, "wonly", "wonly2", "a")
+	if err != nil {
+		t.Fatalf("RenameLabel wisp-only: %v", err)
+	}
+	if renamed != 1 {
+		t.Fatalf("RenameLabel wisp-only: renamed = %d, want 1", renamed)
+	}
+	if got := headTitle(t, ctx, store, "lrw-bystander"); got != "lrw-bystander" {
+		t.Errorf("HEAD title = %q: the wisp-only rename committed an unrelated durable edit", got)
+	}
+	wisp, err := store.GetIssue(ctx, "lrw-wisp-w")
+	if err != nil {
+		t.Fatalf("get wisp: %v", err)
+	}
+	if !wisp.UpdatedAt.After(labelClockAged) {
+		t.Errorf("wisp updated_at = %v, want it advanced past %v", wisp.UpdatedAt.UTC(), labelClockAged)
+	}
+
+	renamed, _, _, err = store.RenameLabel(ctx, "mixed", "mixed2", "a")
+	if err != nil {
+		t.Fatalf("RenameLabel mixed: %v", err)
+	}
+	if renamed != 2 {
+		t.Fatalf("RenameLabel mixed: renamed = %d, want 2", renamed)
+	}
+	if at := headUpdatedAt(t, ctx, store, "lrw-durable-m"); !at.After(labelClockAged) {
+		t.Errorf("mixed rename: HEAD updated_at = %v, want it advanced past %v", at, labelClockAged)
+	}
+}
+
 // TestCreateWithLabelsPreservesSuppliedTimestamp (GH#5442 AC-3): the
 // create/import path persists the caller's updated_at verbatim. Labels
 // supplied at create are part of the create — they must not take the live

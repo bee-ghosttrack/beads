@@ -46,6 +46,23 @@ func TestLabelTouchFailureAbortsTheMutation(t *testing.T) {
 				WillReturnError(touchErr)
 			return removeLabelInTx(context.Background(), tx, "labels", "events", "i1", "l1", "actor", true)
 		}},
+		{"rename", func(t *testing.T) error {
+			_, mock, tx := beginMockTx(t)
+			mock.ExpectQuery(`SELECT issue_id FROM labels WHERE label = \?`).
+				WithArgs("l1").
+				WillReturnRows(sqlmock.NewRows([]string{"issue_id"}).AddRow("i1"))
+			mock.ExpectExec(regexp.QuoteMeta("INSERT IGNORE INTO labels (issue_id, label) VALUES (?, ?)")).
+				WithArgs("i1", "l2").
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec(`DELETE FROM labels WHERE label = \? AND issue_id IN`).
+				WithArgs("l1", "i1").
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec(touchStmt).
+				WithArgs(sqlmock.AnyArg(), "i1").
+				WillReturnError(touchErr)
+			_, _, _, err := renameLabelInPlane(context.Background(), tx, "labels", "events", "l1", "l2", "actor")
+			return err
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := tc.script(t); !errors.Is(err, touchErr) {

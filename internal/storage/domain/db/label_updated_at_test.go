@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"time"
 
 	"github.com/steveyegge/beads/internal/storage/domain"
@@ -23,6 +24,34 @@ func (s *testSuite) TestLabelClock() {
 	s.Run("SetLabelsDiffAdvancesUpdatedAt", s.labelClockSetLabelsDiff)
 	s.Run("SetLabelsSameSetPreservesUpdatedAt", s.labelClockSetLabelsSame)
 	s.Run("RenameAdvancesCarriersPreservesNonCarrier", s.labelClockRename)
+	s.Run("LabelWritesLeaveRowLockUnchanged", s.labelClockRowLock)
+}
+
+// labelClockRowLock pins the other half of the touch on this stack: a label
+// write stamps updated_at and nothing else on the owning row. row_lock guards
+// ownership (see issueops' touchLabelOwnerInTx), and reminting it would fail
+// the compare-and-swap of a caller holding the row for an orthogonal edit, so
+// an insert, a delete and a rename each have to leave it where it was.
+func (s *testSuite) labelClockRowLock() {
+	s.seedIssueRow("bd-lclk-lock")
+	rowLock := func() sql.NullString {
+		var got sql.NullString
+		s.Require().NoError(s.Runner().QueryRowContext(s.Ctx(),
+			"SELECT row_lock FROM issues WHERE id = ?", "bd-lclk-lock").Scan(&got))
+		return got
+	}
+	before := rowLock()
+	r := s.labelRepo()
+
+	s.Require().NoError(r.Insert(s.Ctx(), "bd-lclk-lock", "lock-old", "tester", domain.LabelOpts{}))
+	s.Equal(before, rowLock(), "Insert (real add) changed row_lock")
+
+	_, _, _, err := s.labelUseCase().RenameLabel(s.Ctx(), "lock-old", "lock-new", "tester")
+	s.Require().NoError(err)
+	s.Equal(before, rowLock(), "RenameLabel changed row_lock")
+
+	s.Require().NoError(r.Delete(s.Ctx(), "bd-lclk-lock", "lock-new", "tester", domain.LabelOpts{}))
+	s.Equal(before, rowLock(), "Delete (real removal) changed row_lock")
 }
 
 func (s *testSuite) labelClockBackdate(table, id string) {

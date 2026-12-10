@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"regexp"
 	"testing"
 
@@ -61,6 +62,55 @@ func TestLabelSQLRepositoryMutationsTouchIssueSnapshot(t *testing.T) {
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
 				t.Fatalf("missing snapshot touch: %v", err)
+			}
+		})
+	}
+}
+
+// TestLabelSQLRepositoryTouchFailureAbortsTheMutation is the uow twin of
+// issueops' TestLabelTouchFailureAbortsTheMutation: the updated_at stamp
+// shares the label write's transaction, so a touch that fails must fail the
+// mutation, and must fail before the derived event is recorded. The label
+// write reports a real change and the touch UPDATE errors; a repository that
+// swallowed the error would go on to the events statements, which sqlmock
+// refuses as unexpected, so the returned error would not be the touch's.
+func TestLabelSQLRepositoryTouchFailureAbortsTheMutation(t *testing.T) {
+	touchErr := errors.New("stamp: engine unavailable")
+
+	for _, tt := range []struct {
+		name   string
+		delete bool
+	}{
+		{name: "insert"},
+		{name: "delete", delete: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+
+			mutation := "INSERT IGNORE INTO labels"
+			if tt.delete {
+				mutation = "DELETE FROM labels"
+			}
+			mock.ExpectExec(regexp.QuoteMeta(mutation)).WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("UPDATE issues SET updated_at = \\? WHERE id = \\?").
+				WithArgs(sqlmock.AnyArg(), "bd-test").
+				WillReturnError(touchErr)
+
+			repo := NewLabelSQLRepository(db)
+			if tt.delete {
+				err = repo.Delete(t.Context(), "bd-test", "priority", "tester", domain.LabelOpts{})
+			} else {
+				err = repo.Insert(t.Context(), "bd-test", "priority", "tester", domain.LabelOpts{})
+			}
+			if !errors.Is(err, touchErr) {
+				t.Fatalf("mutation error = %v, want the touch error %v", err, touchErr)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet expectations: %v", err)
 			}
 		})
 	}

@@ -2666,7 +2666,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one it lacks, keeps the timestamp, and a create or an import that writes
   labels keeps the `updated_at` it supplies. The revision that
   `--if-revision` compares does not change on a label edit, and comments and
-  dependencies still leave `updated_at` alone (#5442).
+  dependencies still leave `updated_at` alone. On a Dolt server, a rename
+  whose only carriers are wisps makes no Dolt commit, as a label edit on a
+  wisp makes none (#5442).
 - `bd init` against a Dolt sql-server whose sessions start with
   automatic transaction commits on (`dolt_transaction_commit`) no longer
   fails on a fresh database with `migration 0040_ignored_tables_also_nonlocal_tables.up.sql:

@@ -317,22 +317,35 @@ var ErrRenameLabelSameName = errors.New("rename label: old and new label are the
 // rather than treated as a no-op -- see that error's doc for why silently
 // proceeding would wipe the label instead of leaving it alone.
 func RenameLabelInTx(ctx context.Context, tx DBTX, oldLabel, newLabel, actor string) (renamed, merged int, ids []string, err error) {
+	renamed, merged, _, ids, err = RenameLabelInTxWithDurable(ctx, tx, oldLabel, newLabel, actor)
+	return renamed, merged, ids, err
+}
+
+// RenameLabelInTxWithDurable is RenameLabelInTx that also reports durable:
+// how many of the renamed carriers are durable issues (the labels plane)
+// rather than wisps. A caller that owns a Dolt commit step needs the split,
+// because the wisp tables are dolt-ignored: a rename with durable == 0 wrote
+// nothing Dolt versions and has nothing of its own to commit.
+func RenameLabelInTxWithDurable(ctx context.Context, tx DBTX, oldLabel, newLabel, actor string) (renamed, merged, durable int, ids []string, err error) {
 	if strings.TrimSpace(oldLabel) == strings.TrimSpace(newLabel) {
-		return 0, 0, nil, ErrRenameLabelSameName
+		return 0, 0, 0, nil, ErrRenameLabelSameName
 	}
 	if err := types.CheckFieldLen("label", newLabel); err != nil {
-		return 0, 0, nil, err
+		return 0, 0, 0, nil, err
 	}
 	for _, plane := range renameLabelPlanes {
 		r, m, planeIDs, err := renameLabelInPlane(ctx, tx, plane.labelTable, plane.eventTable, oldLabel, newLabel, actor)
 		if err != nil {
-			return 0, 0, nil, fmt.Errorf("rename label in %s: %w", plane.labelTable, err)
+			return 0, 0, 0, nil, fmt.Errorf("rename label in %s: %w", plane.labelTable, err)
 		}
 		renamed += r
 		merged += m
+		if plane.labelTable == "labels" {
+			durable += r
+		}
 		ids = append(ids, planeIDs...)
 	}
-	return renamed, merged, ids, nil
+	return renamed, merged, durable, ids, nil
 }
 
 // renameLabelInPlane sweeps one label table (and its matching event table)

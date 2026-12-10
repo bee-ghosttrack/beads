@@ -82,22 +82,26 @@ func (s *DoltStore) GetIssuesByLabel(ctx context.Context, label string) ([]*type
 }
 
 // RenameLabel renames a label across every issue and wisp that carries it,
-// delegating the sweep to issueops.RenameLabelInTx and owning only the
-// dolt-specific commit step. The commit targets the fixed
+// delegating the sweep to issueops.RenameLabelInTxWithDurable and owning only
+// the dolt-specific commit step. The commit targets the fixed
 // "events"/"issues"/"labels" set, mirroring AddLabel/RemoveLabel (issues
-// because each renamed carrier advanced its updated_at); doltAddAndCommit's
-// own HasStagedChanges guard skips it when a wisp-only rename left those
-// tables untouched.
+// because each renamed carrier advanced its updated_at). A rename that
+// touched no durable carrier makes no commit, as AddLabel and RemoveLabel make
+// none for a wisp: the wisp tables are dolt-ignored, so the rename wrote
+// nothing Dolt versions, and staging the fixed set for it would commit
+// whatever unrelated edit sits uncommitted in those tables under this
+// rename's message.
 func (s *DoltStore) RenameLabel(ctx context.Context, oldLabel, newLabel, actor string) (renamed, merged int, ids []string, err error) {
 	err = s.withCircuitWrite(ctx, func(ctx context.Context) error {
+		var durable int
 		if txErr := s.withRetryTx(ctx, func(tx *sql.Tx) error {
 			var innerErr error
-			renamed, merged, ids, innerErr = issueops.RenameLabelInTx(ctx, tx, oldLabel, newLabel, actor)
+			renamed, merged, durable, ids, innerErr = issueops.RenameLabelInTxWithDurable(ctx, tx, oldLabel, newLabel, actor)
 			return innerErr
 		}); txErr != nil {
 			return txErr
 		}
-		if renamed == 0 {
+		if durable == 0 {
 			return nil
 		}
 		return s.doltAddAndCommit(ctx, []string{"events", "issues", "labels"},
