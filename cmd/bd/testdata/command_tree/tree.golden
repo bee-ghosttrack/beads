@@ -7409,11 +7409,13 @@ bd update
     | (with --yes when run non-interactively) repairs every such ID by deleting its
     | issues copy and keeping the wisp copy, without merging the two. That delete
     | also removes every other issue's dependency on the issues copy (a child's
-    | parent-child link, a blocks edge or any other type). Before the repair, list
-    | every such ID, not only the refused one, with
+    | parent-child link, a blocks edge or any other type) and the issues copy's own
+    | dependencies, so an ID that was blocked comes back with nothing blocking it.
+    | Before the repair, list every such ID, not only the refused one, with
     | `bd sql 'SELECT id FROM issues WHERE id IN (SELECT id FROM wisps)'`,
-    | record each one's dependents with `bd dep list <id> --direction=up`, and
-    | re-add with `bd dep add` any edge the repair removed.
+    | record each one's dependents with `bd dep list <id> --direction=up` and
+    | its own dependencies with `bd dep list <id>`, and re-add with
+    | `bd dep add` any edge the repair removed.
     |
     | Exit codes: 1 for general failures; 13 when every failure is a stale
     | --if-assignee/--if-status guard (the precondition no longer held, nothing was

@@ -98,7 +98,7 @@ func (e *DualPresenceError) Error() string {
 		"in a server-mode workspace `bd doctor --check=validate --fix` (with --yes when run non-interactively) repairs every such ID by deleting its issues copy and keeping the wisp copy, without merging the two. "+
 		"That delete also removes the issues copy's labels, dependencies, events and comments, and every other issue's dependency on it (a child's parent-child link, a blocks edge or any other type), "+
 		"so first list every such ID, not only this one, with `bd sql 'SELECT id FROM issues WHERE id IN (SELECT id FROM wisps)'`; for each, compare the two copies if the issues copy holds edits you need, "+
-		"and record its dependents with `bd dep list <id> --direction=up` to re-add with `bd dep add` any edge the repair removed",
+		"and record its dependents with `bd dep list <id> --direction=up` and its own dependencies with `bd dep list <id>` to re-add with `bd dep add` any edge the repair removed",
 		ErrDualPresence, e.ID)
 }
 

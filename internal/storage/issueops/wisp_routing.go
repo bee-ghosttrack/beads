@@ -32,10 +32,15 @@ func IsActiveWispInTx(ctx context.Context, tx DBTX, id string) bool {
 // while a wisps-first write would change the copy no reader returns and still
 // report success.
 //
-// The durable path costs the same single wisps probe as before; the issues
-// probe runs only on a wisp hit. A missing wisps table routes durable, as it
-// always has. Any other probe failure is returned rather than read as "no
-// row", so a broken probe can never route a twin's write by default.
+// One call costs what IsActiveWispInTx costs for a durable ID, a single wisps
+// probe; the issues probe runs only on a wisp hit. An update through
+// executeUpdate (the Lifecycle role and bd batch) is still one point probe
+// dearer than it was, because executeUpdate now resolves the plane for every
+// update, where it probed only for an IssuePlaneOnly one, and updateIssueInTx
+// resolves it again as a standalone entry point. A missing
+// wisps table routes durable, as it always has. Any other probe failure is
+// returned rather than read as "no row", so a broken probe can never route a
+// twin's write by default.
 func ResolveUpdatePlaneInTx(ctx context.Context, tx DBTX, id string) (bool, error) {
 	var probe int
 	err := tx.QueryRowContext(ctx, "SELECT 1 FROM wisps WHERE id = ? LIMIT 1", id).Scan(&probe)

@@ -99,7 +99,19 @@ func (w *dualPresenceCLI) addWispTwin(id string) {
 // says to record before the repair, as sorted "<dependent> <type>" pairs.
 func (w *dualPresenceCLI) dependents(id string) []string {
 	w.t.Helper()
-	out := w.must("dep", "list", id, "--direction=up", "--json")
+	return w.depList(id, "--direction=up")
+}
+
+// dependencies is `bd dep list <id>`, the second listing the refusal says to
+// record before the repair, as sorted "<dependency> <type>" pairs.
+func (w *dualPresenceCLI) dependencies(id string) []string {
+	w.t.Helper()
+	return w.depList(id)
+}
+
+func (w *dualPresenceCLI) depList(id string, args ...string) []string {
+	w.t.Helper()
+	out := w.must(append(append([]string{"dep", "list", id}, args...), "--json")...)
 	var related []struct {
 		ID             string `json:"id"`
 		DependencyType string `json:"dependency_type"`
@@ -163,7 +175,7 @@ func TestCLI_UpdateDualPresenceRefuses(t *testing.T) {
 		t.Fatalf("bd update of dual-present %s exited 0; want a refusal\nstdout:\n%s\nstderr:\n%s", id, stdout, stderr)
 	}
 	for _, want := range []string{id, "issues", "wisps", "bd doctor --check=validate --fix", "--yes", "keeping the wisp copy",
-		"every other issue's dependency on it", "bd sql '" + twinListingQuery + "'", "bd dep list <id> --direction=up", "bd dep add"} {
+		"every other issue's dependency on it", "bd sql '" + twinListingQuery + "'", "bd dep list <id> --direction=up", "its own dependencies with `bd dep list <id>`", "bd dep add"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("refusal does not mention %q:\n%s", want, stderr)
 		}
@@ -185,15 +197,20 @@ func TestCLI_UpdateDualPresenceRefuses(t *testing.T) {
 // predate the twin, so their edges point at the issues copy: the repair's
 // delete takes them with it, as the refusal warns. A second twin, which no
 // update touched, has a dependent of its own, and the repair drops that edge
-// too, so the refusal says to list every twin first. The edges recorded with
-// bd dep list for each listed twin re-add onto its wisp copy, and the refused
-// issue's survive --persistent.
+// too, so the refusal says to list every twin first. The refused issue also
+// depends on a blocker, and that edge belongs to the issues copy, so the
+// repair drops it as well and the issue comes back with nothing blocking it:
+// the refusal says to record `bd dep list <id>` too. The edges recorded with
+// both listings for each listed twin re-add onto its wisp copy, and the
+// refused issue's survive --persistent.
 func TestCLI_UpdateDualPresenceRepairThenUpdate(t *testing.T) {
 	w := newDualPresenceCLI(t)
 	id := w.create("durable copy", "-p", "2", "--labels", "durable-label")
 	child := w.create("child", "--parent", id)
 	blocked := w.create("blocked")
 	w.must("dep", "add", blocked, id)
+	blocker := w.create("blocker")
+	w.must("dep", "add", id, blocker)
 	w.addWispTwin(id)
 	other := w.create("other durable copy")
 	otherBlocked := w.create("blocked by the other twin")
@@ -208,10 +225,19 @@ func TestCLI_UpdateDualPresenceRepairThenUpdate(t *testing.T) {
 	for _, pairs := range wantDependents {
 		sort.Strings(pairs)
 	}
+	// The twin's own edges, the ones bd dep list <id> prints. Only the refused
+	// issue has one.
+	wantDependencies := map[string][]string{
+		id:    {blocker + " blocks"},
+		other: {},
+	}
 	requireDependents := func(step, twin string) {
 		t.Helper()
 		if got := w.dependents(twin); !slices.Equal(got, wantDependents[twin]) {
 			t.Fatalf("%s: bd dep list %s --direction=up = %q, want %q", step, twin, got, wantDependents[twin])
+		}
+		if got := w.dependencies(twin); !slices.Equal(got, wantDependencies[twin]) {
+			t.Fatalf("%s: bd dep list %s = %q, want %q", step, twin, got, wantDependencies[twin])
 		}
 	}
 	rows := func(table string) string {
@@ -258,16 +284,22 @@ func TestCLI_UpdateDualPresenceRepairThenUpdate(t *testing.T) {
 	}
 
 	// The refusal's steps before the repair: list every twin, not only the
-	// refused one, and record each listed twin's dependents.
+	// refused one, and record each listed twin's dependents and its own
+	// dependencies.
 	listed := w.twinIDs()
 	if !slices.Equal(listed, twins) {
 		t.Fatalf("before the repair: bd sql %q listed %q, want %q", twinListingQuery, listed, twins)
 	}
 	recorded := make(map[string][]string, len(listed))
+	recordedOwn := make(map[string][]string, len(listed))
 	for _, twin := range listed {
 		recorded[twin] = w.dependents(twin)
 		if !slices.Equal(recorded[twin], wantDependents[twin]) {
 			t.Fatalf("before the repair: bd dep list %s --direction=up = %q, want %q", twin, recorded[twin], wantDependents[twin])
+		}
+		recordedOwn[twin] = w.dependencies(twin)
+		if !slices.Equal(recordedOwn[twin], wantDependencies[twin]) {
+			t.Fatalf("before the repair: bd dep list %s = %q, want %q", twin, recordedOwn[twin], wantDependencies[twin])
 		}
 	}
 
@@ -298,11 +330,20 @@ func TestCLI_UpdateDualPresenceRepairThenUpdate(t *testing.T) {
 		if got := w.dependents(twin); len(got) != 0 {
 			t.Errorf("after the repair: bd dep list %s --direction=up = %q; the refusal says the repair removes these edges", twin, got)
 		}
+		// The twin's own edges were rows of the issues copy and went with it,
+		// so the refused issue is no longer blocked by its blocker.
+		if got := w.dependencies(twin); len(got) != 0 {
+			t.Errorf("after the repair: bd dep list %s = %q; the refusal says the repair removes these edges", twin, got)
+		}
 	}
 	for _, twin := range listed {
 		for _, pair := range recorded[twin] {
 			dependent, depType, _ := strings.Cut(pair, " ")
 			w.must("dep", "add", dependent, twin, "--type", depType)
+		}
+		for _, pair := range recordedOwn[twin] {
+			dependency, depType, _ := strings.Cut(pair, " ")
+			w.must("dep", "add", twin, dependency, "--type", depType)
 		}
 		requireDependents("after re-adding the edges", twin)
 	}

@@ -147,6 +147,94 @@ func TestLifecycleUpdateRefusesDualPresence(t *testing.T) {
 	}
 }
 
+// TestLifecycleUpdateOfWispWithoutTwinSucceeds pins which table the domain
+// guard probes for a twin. ApplyUpdate refuses when the ID is a wisp and the
+// issues table also holds it; a probe pointed at the wisps table instead finds
+// the wisp itself and refuses every wisp update, and no dual-present case
+// notices, because a twin is in both tables. A wisp with no durable row must
+// take its update on the wisp copy, by the field, label and claim paths.
+func TestLifecycleUpdateOfWispWithoutTwinSucceeds(t *testing.T) {
+	ctx := context.Background()
+	operations, provider := newRealIssueOperationsWithProvider(t, ctx)
+
+	cases := []struct {
+		name  string
+		claim bool
+		force bool
+		patch issueops.IssuePatch
+		query string
+		want  string
+	}{
+		{
+			name: "notes", force: true,
+			patch: issueops.IssuePatch{Notes: issueops.Field[string]{Set: true, Value: "probe"}},
+			query: "SELECT notes FROM wisps WHERE id = ?", want: "probe",
+		},
+		{
+			name:  "label only",
+			patch: issueops.IssuePatch{Labels: issueops.LabelPatch{Add: []string{"probe-label"}}},
+			query: "SELECT label FROM wisp_labels WHERE issue_id = ? AND label = 'probe-label'", want: "probe-label",
+		},
+		{
+			name: "claim only", claim: true,
+			query: "SELECT assignee FROM wisps WHERE id = ?", want: "writer",
+		},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := fmt.Sprintf("bd-wisp-only-uow-%d", i)
+			if err := RunTx(ctx, provider, func(ctx context.Context, uw UnitOfWork) (string, error) {
+				if _, err := uw.RawSQLUseCase().Exec(ctx, `INSERT INTO wisps (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type, ephemeral)
+					VALUES (?, ?, '', '', '', 'wisp notes', 'open', 3, 'task', 1)`, id, "wisp "+id); err != nil {
+					return "", err
+				}
+				// A non-empty message commits; RunTx rolls back an empty one.
+				return "seed wisp " + id, nil
+			}); err != nil {
+				t.Fatalf("seed wisp %s: %v", id, err)
+			}
+			requireUOWRowCounts(t, readUOWDualPresenceSnapshot(t, ctx, provider, id), 0, 1)
+
+			if _, err := operations.Update(ctx, issueops.UpdateRequest{Actor: "writer", IssueID: id, Claim: tc.claim, ForceNotesOverwrite: tc.force, Patch: tc.patch}); err != nil {
+				t.Fatalf("Update of wisp %s with no durable twin: %v", id, err)
+			}
+
+			requireUOWRowCounts(t, readUOWDualPresenceSnapshot(t, ctx, provider, id), 0, 1)
+			got, err := RunTxRead(ctx, provider, func(ctx context.Context, uw UnitOfWork) (string, error) {
+				result, err := uw.RawSQLUseCase().Query(ctx, tc.query, id)
+				if err != nil {
+					return "", err
+				}
+				return fmt.Sprint(result.Rows), nil
+			})
+			if err != nil {
+				t.Fatalf("read the wisp copy of %s: %v", id, err)
+			}
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("wisp copy of %s after the update: %s = %s, want it to hold %q", id, tc.query, got, tc.want)
+			}
+		})
+	}
+}
+
+// requireUOWRowCounts fails unless snap holds exactly the given number of
+// issues rows and wisps rows.
+func requireUOWRowCounts(t *testing.T, snap []string, wantIssues, wantWisps int) {
+	t.Helper()
+	var issues, wisps int
+	for _, row := range snap {
+		switch {
+		case strings.HasPrefix(row, "issues: "):
+			issues++
+		case strings.HasPrefix(row, "wisps: "):
+			wisps++
+		}
+	}
+	if issues != wantIssues || wisps != wantWisps {
+		t.Fatalf("rows: issues=%d wisps=%d, want issues=%d wisps=%d", issues, wisps, wantIssues, wantWisps)
+	}
+}
+
 // TestDualPresenceCloseReopenUnchanged pins what the GH#5991 refusal leaves
 // alone: Close and Reopen are separate verbs that keep targeting the wisp copy
 // of a dual-present ID, with and without their version-only ApplyUpdate
