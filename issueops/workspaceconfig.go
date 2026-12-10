@@ -71,8 +71,8 @@ const SettingKeyTypesRetained = "types.retained"
 // `bd prune`, POST issues:sweep; plain or retaining, dry run or not), counted
 // in SweepSkips.ProtectedLabel; `bd gc`'s decay on both routes; and
 // `bd mol wisp gc` on both routes — the abandoned scan, its cascade, and
-// --closed/--all. NOT YET: `bd admin cleanup` and the stale-closed
-// `bd doctor` check and fix, left to a follow-up.
+// --closed/--all; `bd admin cleanup`, which also refuses --cascade while the
+// setting names a label; and the stale-closed `bd doctor` check and fix.
 //
 // UNLIKE types.retained, NOTHING ON A REQUEST RELEASES IT: not RetainIDs
 // (--retain-ids), --all, --force or --age. A row leaves only once its label is

@@ -71,9 +71,13 @@ bd admin cleanup
     | - Skips pinned issues, and issues of a type the workspace's types.retained
     |   setting names (their ids are idempotency keys; only bd prune/purge
     |   --retain-ids deletes them); --json reports the latter as retention_required
+    | - Skips issues that carry a label the workspace's labels.protected setting
+    |   names (nothing deletes them until the label is removed or the setting stops
+    |   naming it); --json reports them as protected_label_skipped
     | - Supports --cascade, which also deletes
     |   parent-child descendants; other dependents survive (refused while
-    |   types.retained names a type, since a cascade could reach a retained issue)
+    |   types.retained names a type or labels.protected names a label, since a
+    |   cascade could reach a retained or a protected issue)
     | - Shows preview of what will be deleted
     | - Use --json for programmatic output
     |

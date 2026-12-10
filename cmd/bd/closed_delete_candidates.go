@@ -89,8 +89,8 @@ func warnIgnoredYAMLRetainedTypes() {
 // warnIgnoredYAMLProtectedLabels prints config.ProtectedLabelsYAMLWarning to
 // stderr, if there is one, for the reason warnIgnoredYAMLRetainedTypes does:
 // every door that honors labels.protected (`bd mol wisp gc`, `bd purge`,
-// `bd prune`, `bd gc`'s decay) reads it from the workspace database only, and
-// calls this before it selects.
+// `bd prune`, `bd gc`'s decay, `bd admin cleanup`) reads it from the workspace
+// database only, and calls this before it selects.
 func warnIgnoredYAMLProtectedLabels() {
 	if msg := config.ProtectedLabelsYAMLWarning(); msg != "" {
 		WarnError("%s", msg)

@@ -22,6 +22,9 @@ type CleanupEmptyResponse struct {
 	// RetentionRequired counts the closed issues kept because their type is
 	// one the workspace retains (types.retained); absent when none were.
 	RetentionRequired int `json:"retention_required,omitempty"`
+	// ProtectedLabelSkipped counts the closed issues kept because they carry
+	// a label the workspace protects (labels.protected); absent when none were.
+	ProtectedLabelSkipped int `json:"protected_label_skipped,omitempty"`
 }
 
 var cleanupCmd = &cobra.Command{
@@ -48,9 +51,13 @@ SAFETY:
 - Skips pinned issues, and issues of a type the workspace's types.retained
   setting names (their ids are idempotency keys; only bd prune/purge
   --retain-ids deletes them); --json reports the latter as retention_required
+- Skips issues that carry a label the workspace's labels.protected setting
+  names (nothing deletes them until the label is removed or the setting stops
+  naming it); --json reports them as protected_label_skipped
 - Supports --cascade, which also deletes
   parent-child descendants; other dependents survive (refused while
-  types.retained names a type, since a cascade could reach a retained issue)
+  types.retained names a type or labels.protected names a label, since a
+  cascade could reach a retained or a protected issue)
 - Shows preview of what will be deleted
 - Use --json for programmatic output
 
@@ -87,6 +94,7 @@ SEE ALSO:
 
 		ctx := rootCtx
 		warnIgnoredYAMLRetainedTypes()
+		warnIgnoredYAMLProtectedLabels()
 
 		// Build filter for closed issues. Cleanup is a scripted sweep — opt out
 		// of BEADS_MAX_ROWS (designer §4.1) so a misconfigured env doesn't abort
@@ -108,13 +116,15 @@ SEE ALSO:
 			filter.Ephemeral = &wispTrue
 		}
 
-		// The closed issues and types.retained come from one snapshot, so the
-		// hold-back and the --cascade refusal use the setting it held.
-		closedIssues, settings, err := storage.SearchIssuesWithConfig(ctx, store, "", filter, issueops.SettingKeyTypesRetained)
+		// The closed issues, types.retained and labels.protected come from one
+		// snapshot, so the hold-backs and the --cascade refusal use the settings
+		// it held. A read error fails the run before anything is deleted.
+		closedIssues, settings, err := storage.SearchIssuesWithConfig(ctx, store, "", filter,
+			issueops.SettingKeyTypesRetained, issueops.SettingKeyLabelsProtected)
 		if err != nil {
 			return HandleError("listing issues: %v", err)
 		}
-		selection, err := selectCleanupCandidates(closedIssues, settings[0], cascade)
+		selection, err := selectCleanupCandidates(closedIssues, settings[0], settings[1], cascade)
 		if err != nil {
 			return HandleError("%v", err)
 		}
@@ -125,13 +135,17 @@ SEE ALSO:
 		if selection.RetentionRequired > 0 && !jsonOutput {
 			fmt.Println(retainedTypesKeptLine(selection.RetentionRequired, "closed issue(s)"))
 		}
+		if selection.ProtectedLabel > 0 && !jsonOutput {
+			fmt.Println("Skipping " + protectedLabelNote(issueops.SweepResult{Skipped: issueops.SweepSkips{ProtectedLabel: selection.ProtectedLabel}}))
+		}
 
 		if len(selection.IDs) == 0 {
 			if jsonOutput {
 				result := CleanupEmptyResponse{
-					DeletedCount:      0,
-					Message:           "No closed issues to delete",
-					RetentionRequired: selection.RetentionRequired,
+					DeletedCount:          0,
+					Message:               "No closed issues to delete",
+					RetentionRequired:     selection.RetentionRequired,
+					ProtectedLabelSkipped: selection.ProtectedLabel,
 				}
 				if olderThanDays > 0 {
 					result.Filter = fmt.Sprintf("older than %d days", olderThanDays)
@@ -184,7 +198,7 @@ SEE ALSO:
 			fmt.Println()
 		}
 
-		if err := deleteBatchReporting(issueIDs, force, dryRun, cascade, jsonOutput, nil, retentionReport(selection.RetentionRequired)); err != nil {
+		if err := deleteBatchReporting(issueIDs, force, dryRun, cascade, jsonOutput, nil, cleanupReport(selection)); err != nil {
 			return HandleError("%v", err)
 		}
 		return nil
@@ -205,6 +219,23 @@ type cleanupSelection struct {
 	IDs               []string
 	Pinned            int
 	RetentionRequired int
+	ProtectedLabel    int
+}
+
+// cleanupReport is the --json member set `bd admin cleanup` adds to the
+// delete's answer for what it held back: retention_required and
+// protected_label_skipped, each absent when its count is 0, so a workspace
+// with neither setting sees the shape it always did. It is nil when nothing
+// was kept.
+func cleanupReport(selection cleanupSelection) map[string]interface{} {
+	report := retentionReport(selection.RetentionRequired)
+	if selection.ProtectedLabel == 0 {
+		return report
+	}
+	if report == nil {
+		report = map[string]interface{}{}
+	}
+	return withProtectedLabelSkipped(report, selection.ProtectedLabel)
 }
 
 // selectCleanupCandidates narrows the closed issues `bd admin cleanup` found
@@ -213,11 +244,22 @@ type cleanupSelection struct {
 // types.retained). Cleanup deletes through the Deleter role, which writes no
 // tombstone, so a retained issue is never its to take.
 //
-// --cascade is refused while anything is retained: the role expands a cascade
-// to every parent-child descendant past this selection, so it could delete a
-// retained issue the selection just held back.
-func selectCleanupCandidates(closed []*types.Issue, retainedSetting string, cascade bool) (cleanupSelection, error) {
+// An issue that carries a label the workspace protects (protectedSetting is
+// the stored value of labels.protected) is held back as well, after the
+// retained types, so a row that is both counts once, as retained. Nothing on
+// the command line releases it: not --force, --ephemeral or --older-than.
+//
+// --cascade is refused while anything is retained or protected: the role
+// expands a cascade to every parent-child descendant past this selection, so
+// it could delete an issue the selection just held back.
+func selectCleanupCandidates(closed []*types.Issue, retainedSetting, protectedSetting string, cascade bool) (cleanupSelection, error) {
 	var selection cleanupSelection
+	protected := workapi.ProtectedLabelsFromSetting(protectedSetting)
+	if cascade && len(protected) > 0 {
+		return selection, fmt.Errorf("--cascade is refused while %s names a label (%q): a cascade deletes dependents past the selection, "+
+			"including issues that carry a protected label; run without --cascade",
+			issueops.SettingKeyLabelsProtected, protectedSetting)
+	}
 	if cascade && len(workapi.RetainedTypesFromSetting(retainedSetting)) > 0 {
 		return selection, fmt.Errorf("--cascade is refused while %s names a type (%q): a cascade deletes dependents past the selection, "+
 			"including issues of a retained type, without retiring their ids; run without --cascade",
@@ -233,9 +275,13 @@ func selectCleanupCandidates(closed []*types.Issue, retainedSetting string, casc
 	}
 	kept, retained := holdBackRetainedTypes(unpinned, retainedSetting)
 	selection.RetentionRequired = retained
-	selection.IDs = make([]string, len(kept))
-	for i, issue := range kept {
-		selection.IDs[i] = issue.ID
+	selection.IDs = make([]string, 0, len(kept))
+	for _, issue := range kept {
+		if protected.Holds(issue) {
+			selection.ProtectedLabel++
+			continue
+		}
+		selection.IDs = append(selection.IDs, issue.ID)
 	}
 	return selection, nil
 }

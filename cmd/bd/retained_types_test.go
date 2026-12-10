@@ -78,7 +78,7 @@ func TestSelectCleanupCandidatesHoldsBackRetainedTypes(t *testing.T) {
 	pinned := &types.Issue{ID: "bd-pinned", IssueType: types.TypeTask, Pinned: true}
 	closed := []*types.Issue{op, task, pinned}
 
-	got, err := selectCleanupCandidates(closed, `["op"]`, false)
+	got, err := selectCleanupCandidates(closed, `["op"]`, "", false)
 	if err != nil {
 		t.Fatalf("selectCleanupCandidates: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestSelectCleanupCandidatesHoldsBackRetainedTypes(t *testing.T) {
 		t.Errorf("selectCleanupCandidates(op retained) = %+v; want ids [bd-task], 1 pinned, 1 retained", got)
 	}
 
-	got, err = selectCleanupCandidates(closed, "", false)
+	got, err = selectCleanupCandidates(closed, "", "", false)
 	if err != nil {
 		t.Fatalf("selectCleanupCandidates(unset): %v", err)
 	}
@@ -102,11 +102,11 @@ func TestSelectCleanupCandidatesHoldsBackRetainedTypes(t *testing.T) {
 // nothing retained --cascade behaves as before.
 func TestSelectCleanupCandidatesRefusesCascadeWhileTypesAreRetained(t *testing.T) {
 	task := &types.Issue{ID: "bd-task", IssueType: types.TypeTask}
-	_, err := selectCleanupCandidates([]*types.Issue{task}, "op", true)
+	_, err := selectCleanupCandidates([]*types.Issue{task}, "op", "", true)
 	if err == nil || !strings.Contains(err.Error(), "--cascade") || !strings.Contains(err.Error(), issueops.SettingKeyTypesRetained) {
 		t.Errorf("selectCleanupCandidates(cascade, op retained) error = %v; want a refusal naming --cascade and %s", err, issueops.SettingKeyTypesRetained)
 	}
-	if _, err := selectCleanupCandidates([]*types.Issue{task}, "", true); err != nil {
+	if _, err := selectCleanupCandidates([]*types.Issue{task}, "", "", true); err != nil {
 		t.Errorf("selectCleanupCandidates(cascade, unset) = %v; want no refusal", err)
 	}
 }

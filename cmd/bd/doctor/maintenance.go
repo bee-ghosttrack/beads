@@ -96,7 +96,9 @@ func checkStaleClosedIssuesDB(db *sql.DB, thresholdDays int) DoctorCheck {
 	}
 
 	// Find closed issues older than configured threshold, excluding pinned,
-	// counted by type so the retained types can be set apart.
+	// counted by type so the retained types can be set apart. The rows that
+	// carry a protected label are counted apart as well: the fix deletes
+	// neither kind.
 	cutoff := time.Now().AddDate(0, 0, -thresholdDays).Format(time.RFC3339)
 	queryFailed := DoctorCheck{
 		Name:     "Stale Closed Issues",
@@ -106,6 +108,11 @@ func checkStaleClosedIssuesDB(db *sql.DB, thresholdDays int) DoctorCheck {
 	}
 	var retainedSetting string
 	err := db.QueryRow("SELECT `value` FROM config WHERE `key` = ?", issueops.SettingKeyTypesRetained).Scan(&retainedSetting)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return queryFailed
+	}
+	var protectedSetting string
+	err = db.QueryRow("SELECT `value` FROM config WHERE `key` = ?", issueops.SettingKeyLabelsProtected).Scan(&protectedSetting)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return queryFailed
 	}
@@ -130,8 +137,71 @@ func checkStaleClosedIssuesDB(db *sql.DB, thresholdDays int) DoctorCheck {
 		return queryFailed
 	}
 
+	protectedByType, err := staleProtectedByType(db, cutoff, workapi.ProtectedLabelsFromSetting(protectedSetting))
+	if err != nil {
+		return queryFailed
+	}
+
 	cleanable, retained := countStaleCleanable(byType, retainedSetting)
-	return staleClosedCheckResult(cleanable, retained, thresholdDays)
+	protected := countStaleProtected(protectedByType, retainedSetting)
+	return staleClosedCheckResult(cleanable-protected, retained, protected, thresholdDays)
+}
+
+// staleProtectedByType counts, by issue type, the stale closed unpinned rows
+// that carry a label the workspace protects (labels.protected), which the fix
+// holds back (fix.StaleClosedIssues). It runs no query when the setting names
+// no label. The IN list narrows the read and the comparison in Go decides, so
+// a label matches exactly as written under any collation, as
+// workapi.ProtectedLabels.Holds matches it.
+func staleProtectedByType(db *sql.DB, cutoff string, protected workapi.ProtectedLabels) (map[string]int, error) {
+	if len(protected) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(protected)+1)
+	args = append(args, cutoff)
+	for name := range protected {
+		args = append(args, name)
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(protected)), ",")
+	// #nosec G202 -- the concatenated text is a run of "?" placeholders only.
+	rows, err := db.Query(
+		"SELECT i.id, i.issue_type, l.label FROM issues i JOIN labels l ON l.issue_id = i.id "+
+			"WHERE i.status = 'closed' AND i.closed_at < ? AND (i.pinned = 0 OR i.pinned IS NULL) AND l.label IN ("+placeholders+")",
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	seen := map[string]bool{}
+	byType := map[string]int{}
+	for rows.Next() {
+		var id, issueType, label string
+		if err := rows.Scan(&id, &issueType, &label); err != nil {
+			return nil, err
+		}
+		if _, ok := protected[label]; !ok || seen[id] {
+			continue
+		}
+		seen[id] = true
+		byType[issueType]++
+	}
+	return byType, rows.Err()
+}
+
+// countStaleProtected is the number of stale closed rows the fix holds back
+// for a protected label alone: protectedByType is staleProtectedByType's
+// count, and a row of a retained type is left out, because
+// countStaleCleanable already counts it as retained.
+func countStaleProtected(protectedByType map[string]int, retainedSetting string) int {
+	retainedTypes := workapi.RetainedTypesFromSetting(retainedSetting)
+	protected := 0
+	for issueType, n := range protectedByType {
+		if !retainedTypes[issueType] {
+			protected += n
+		}
+	}
+	return protected
 }
 
 // countStaleCleanable splits the stale closed rows, counted by issue type,
@@ -150,13 +220,20 @@ func countStaleCleanable(byType map[string]int, retainedSetting string) (cleanab
 	return cleanable, retained
 }
 
-// staleClosedCheckResult is the check's answer for cleanable rows and
-// retained ones. Only cleanable rows warn: the fix never deletes a retained
-// row, so warning about one would never clear.
-func staleClosedCheckResult(cleanable, retained, thresholdDays int) DoctorCheck {
+// staleClosedCheckResult is the check's answer for cleanable rows, retained
+// ones and ones that carry a protected label. Only cleanable rows warn: the
+// fix never deletes a retained or a protected row, so warning about one would
+// never clear.
+func staleClosedCheckResult(cleanable, retained, protected, thresholdDays int) DoctorCheck {
 	retainedDetail := ""
 	if retained > 0 {
 		retainedDetail = fmt.Sprintf("%d more of a retained type (types.retained) are kept; only bd prune/purge --retain-ids deletes them", retained)
+	}
+	if protected > 0 {
+		if retainedDetail != "" {
+			retainedDetail += "; "
+		}
+		retainedDetail += fmt.Sprintf("%d more carrying a protected label (labels.protected) are kept", protected)
 	}
 	if cleanable == 0 {
 		return DoctorCheck{

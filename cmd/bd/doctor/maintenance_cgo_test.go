@@ -402,3 +402,45 @@ func TestClassifyPatrolIssue(t *testing.T) {
 		})
 	}
 }
+
+// TestCheckStaleClosedIssues_ProtectedLabelExcluded drives the check against
+// a real store whose labels.protected names gt:merge-request: of three stale
+// closed tasks, the two that carry the label are not counted as cleanable,
+// because the fix never deletes them, and the detail names them. A label in
+// another case is a different label and protects nothing.
+func TestCheckStaleClosedIssues_ProtectedLabelExcluded(t *testing.T) {
+	store := newTestDoltStore(t, "test")
+	ctx := context.Background()
+
+	if err := store.SetConfig(ctx, "labels.protected", "gt:merge-request"); err != nil {
+		t.Fatalf("Failed to set labels.protected: %v", err)
+	}
+	closedAt := time.Now().AddDate(0, 0, -60)
+	for i, labels := range [][]string{{"gt:merge-request", "other"}, {"gt:merge-request"}, {"GT:Merge-Request"}} {
+		issue := &types.Issue{Title: "Closed issue", Status: types.StatusOpen, Priority: 2, IssueType: types.TypeTask}
+		if err := store.CreateIssue(ctx, issue, "test"); err != nil {
+			t.Fatalf("Failed to create issue %d: %v", i, err)
+		}
+		for _, label := range labels {
+			if err := store.AddLabel(ctx, issue.ID, label, "test"); err != nil {
+				t.Fatalf("Failed to label issue %s: %v", issue.ID, err)
+			}
+		}
+		if err := store.CloseIssue(ctx, issue.ID, "done", "test", ""); err != nil {
+			t.Fatalf("Failed to close issue %s: %v", issue.ID, err)
+		}
+	}
+	db := store.DB()
+	if _, err := db.Exec("UPDATE issues SET closed_at = ? WHERE status = 'closed'", closedAt); err != nil {
+		t.Fatalf("Failed to update closed_at: %v", err)
+	}
+
+	check := checkStaleClosedIssuesDB(db, 30)
+
+	if check.Status != StatusWarning || !strings.Contains(check.Message, "1 closed issue(s)") {
+		t.Errorf("check = %q %q, want a warning counting the one unprotected row", check.Status, check.Message)
+	}
+	if !strings.Contains(check.Detail, "2 more carrying a protected label (labels.protected) are kept") {
+		t.Errorf("Detail = %q, want it to name the 2 protected rows", check.Detail)
+	}
+}

@@ -211,3 +211,98 @@ func TestStaleClosedIssues_KeepsRetainedTypes(t *testing.T) {
 		t.Errorf("bd-stale survived the fix; want it deleted")
 	}
 }
+
+// TestStaleClosedIssues_KeepsProtectedLabels drives the stale-closed-issues
+// fix against a server-mode workspace whose labels.protected names
+// gt:merge-request: the old closed task that carries the label stays, the old
+// closed task without it goes. A labels.protected key in config.yaml is
+// ignored, and the fix says so before it selects.
+func TestStaleClosedIssues_KeepsProtectedLabels(t *testing.T) {
+	requireFixDoltContainer(t)
+	port := fixTestServerPort()
+
+	tmpDir := t.TempDir()
+	beadsDir := filepath.Join(tmpDir, ".beads")
+	if err := os.MkdirAll(beadsDir, 0755); err != nil {
+		t.Fatalf("failed to create .beads: %v", err)
+	}
+	cfg := configfile.DefaultConfig()
+	cfg.Backend = configfile.BackendDolt
+	cfg.DoltMode = configfile.DoltModeServer
+	cfg.DoltServerHost = "127.0.0.1"
+	cfg.DoltServerPort = port
+	cfg.StaleClosedIssuesDays = 1
+	h := sha256.Sum256([]byte(t.Name() + fmt.Sprintf("%d", time.Now().UnixNano())))
+	cfg.DoltDatabase = "doctest_" + hex.EncodeToString(h[:6])
+	if err := cfg.Save(beadsDir); err != nil {
+		t.Fatalf("failed to save config: %v", err)
+	}
+
+	ctx := context.Background()
+	store, err := dolt.NewFromConfigWithOptions(ctx, beadsDir, &dolt.Config{CreateIfMissing: true})
+	if err != nil {
+		t.Fatalf("dolt.NewFromConfigWithOptions against running test container: %v", err)
+	}
+	if err := store.SetConfig(ctx, "issue_prefix", "bd"); err != nil {
+		_ = store.Close()
+		t.Fatalf("failed to set issue_prefix: %v", err)
+	}
+	if err := store.SetConfig(ctx, "labels.protected", "gt:merge-request"); err != nil {
+		_ = store.Close()
+		t.Fatalf("failed to set labels.protected: %v", err)
+	}
+	old := time.Now().AddDate(0, 0, -30)
+	seed := func(id string, labels ...string) {
+		t.Helper()
+		issue := &types.Issue{ID: id, Title: id, Status: types.StatusClosed, ClosedAt: &old, Priority: 2, IssueType: types.TypeTask}
+		if err := store.CreateIssue(ctx, issue, "test"); err != nil {
+			_ = store.Close()
+			t.Fatalf("failed to create %s: %v", id, err)
+		}
+		for _, label := range labels {
+			if err := store.AddLabel(ctx, id, label, "test"); err != nil {
+				_ = store.Close()
+				t.Fatalf("failed to label %s: %v", id, err)
+			}
+		}
+	}
+	seed("bd-mr", "gt:merge-request")
+	seed("bd-stale", "other")
+	if err := store.Close(); err != nil {
+		t.Fatalf("failed to close setup store: %v", err)
+	}
+
+	t.Chdir(tmpDir)
+	config.ResetForTesting()
+	t.Cleanup(config.ResetForTesting)
+	if err := config.Initialize(); err != nil {
+		t.Fatalf("config.Initialize: %v", err)
+	}
+	config.Set("labels.protected", "other")
+
+	var fixErr error
+	out := captureFixStdout(t, func() { fixErr = StaleClosedIssues(tmpDir) })
+	if fixErr != nil {
+		t.Fatalf("StaleClosedIssues returned error: %v\n%s", fixErr, out)
+	}
+	warning := strings.Index(out, "Warning: labels.protected in config.yaml (other) is ignored")
+	cleaned := strings.Index(out, "Cleaned up 1 stale closed issue(s)")
+	if warning < 0 || cleaned < 0 || warning > cleaned {
+		t.Errorf("StaleClosedIssues printed:\n%s\nwant the ignored config.yaml warning, then the one unlabelled task cleaned up", out)
+	}
+	if !strings.Contains(out, "Kept 1 closed issue(s) carrying a protected label (labels.protected)") {
+		t.Errorf("StaleClosedIssues printed:\n%s\nwant the line that names the one bead kept for its label", out)
+	}
+
+	verifyStore, err := dolt.NewFromConfig(ctx, beadsDir)
+	if err != nil {
+		t.Fatalf("failed to reopen store for verification: %v", err)
+	}
+	defer func() { _ = verifyStore.Close() }()
+	if _, err := verifyStore.GetIssue(ctx, "bd-mr"); err != nil {
+		t.Errorf("bd-mr (it carries a protected label) is gone after the fix: %v", err)
+	}
+	if _, err := verifyStore.GetIssue(ctx, "bd-stale"); err == nil {
+		t.Errorf("bd-stale survived the fix; want it deleted")
+	}
+}

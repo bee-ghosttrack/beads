@@ -41,6 +41,7 @@ func StaleClosedIssues(path string) error {
 		return nil
 	}
 	warnIgnoredYAMLRetainedTypes()
+	warnIgnoredYAMLProtectedLabels()
 
 	// Open database using factory to respect backend configuration (bd-m2jr:
 	// SQLite fallback fix). This handler DELETES issues, so it opens through
@@ -60,15 +61,17 @@ func StaleClosedIssues(path string) error {
 		ClosedBefore: &cutoff,
 	}
 
-	// The retained types are read from the workspace database the deletes go
-	// to, on the snapshot the closed issues are read from. A read error fails
-	// the fix: deleting on a guess would take beads whose ids must be retired,
-	// and this fix retires none.
-	issues, settings, err := store.SearchIssuesWithConfig(ctx, "", filter, issueops.SettingKeyTypesRetained)
+	// The retained types and the protected labels are read from the workspace
+	// database the deletes go to, on the snapshot the closed issues are read
+	// from. A read error fails the fix: deleting on a guess would take beads
+	// whose ids must be retired, and this fix retires none, or beads a
+	// protected label says no cleanup may take.
+	issues, settings, err := store.SearchIssuesWithConfig(ctx, "", filter,
+		issueops.SettingKeyTypesRetained, issueops.SettingKeyLabelsProtected)
 	if err != nil {
 		return fmt.Errorf("failed to query issues: %w", err)
 	}
-	deletable, skipped, retained := selectStaleClosed(issues, settings[0])
+	deletable, skipped, retained, protected := selectStaleClosed(issues, settings[0], settings[1])
 
 	var deleted int
 	for _, issue := range deletable {
@@ -79,7 +82,7 @@ func StaleClosedIssues(path string) error {
 		deleted++
 	}
 
-	if deleted == 0 && skipped == 0 && retained == 0 {
+	if deleted == 0 && skipped == 0 && retained == 0 && protected == 0 {
 		fmt.Println("  No stale closed issues to clean up")
 	} else {
 		if deleted > 0 {
@@ -91,6 +94,9 @@ func StaleClosedIssues(path string) error {
 		if retained > 0 {
 			fmt.Printf("  Kept %d closed issue(s) of a retained type (types.retained) — only bd prune/purge --retain-ids deletes them\n", retained)
 		}
+		if protected > 0 {
+			fmt.Printf("  Kept %d closed issue(s) carrying a protected label (labels.protected)\n", protected)
+		}
 	}
 
 	return nil
@@ -101,7 +107,11 @@ func StaleClosedIssues(path string) error {
 // workspace retains (retainedSetting is the stored value of types.retained).
 // The fix deletes row by row and writes no tombstone, so a retained issue's id
 // — an idempotency key — is never its to free.
-func selectStaleClosed(issues []*types.Issue, retainedSetting string) (deletable []*types.Issue, pinned, retained int) {
+//
+// An issue that carries a label the workspace protects (protectedSetting is
+// the stored value of labels.protected) is held back as well, after the
+// retained types, so a row that is both counts once, as retained.
+func selectStaleClosed(issues []*types.Issue, retainedSetting, protectedSetting string) (deletable []*types.Issue, pinned, retained, protected int) {
 	unpinned := make([]*types.Issue, 0, len(issues))
 	for _, issue := range issues {
 		if issue.Pinned {
@@ -110,8 +120,17 @@ func selectStaleClosed(issues []*types.Issue, retainedSetting string) (deletable
 		}
 		unpinned = append(unpinned, issue)
 	}
-	deletable, retained = workapi.PartitionSweepRetainedTypes(unpinned, workapi.RetainedTypesFromSetting(retainedSetting))
-	return deletable, pinned, retained
+	unretained, retained := workapi.PartitionSweepRetainedTypes(unpinned, workapi.RetainedTypesFromSetting(retainedSetting))
+	protectedLabels := workapi.ProtectedLabelsFromSetting(protectedSetting)
+	deletable = make([]*types.Issue, 0, len(unretained))
+	for _, issue := range unretained {
+		if protectedLabels.Holds(issue) {
+			protected++
+			continue
+		}
+		deletable = append(deletable, issue)
+	}
+	return deletable, pinned, retained, protected
 }
 
 // warnIgnoredYAMLRetainedTypes prints config.RetainedTypesYAMLWarning, if
@@ -120,6 +139,16 @@ func selectStaleClosed(issues []*types.Issue, retainedSetting string) (deletable
 // key in config.yaml protects nothing from it.
 func warnIgnoredYAMLRetainedTypes() {
 	if msg := config.RetainedTypesYAMLWarning(); msg != "" {
+		fmt.Printf("  Warning: %s\n", msg)
+	}
+}
+
+// warnIgnoredYAMLProtectedLabels prints config.ProtectedLabelsYAMLWarning, if
+// there is one, before the fix selects, for the reason
+// warnIgnoredYAMLRetainedTypes does: labels.protected is read from the
+// workspace database only, so a key in config.yaml protects nothing from it.
+func warnIgnoredYAMLProtectedLabels() {
+	if msg := config.ProtectedLabelsYAMLWarning(); msg != "" {
 		fmt.Printf("  Warning: %s\n", msg)
 	}
 }

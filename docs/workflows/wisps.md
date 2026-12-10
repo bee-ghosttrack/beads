@@ -228,10 +228,17 @@ A bead that carries any listed label is never deleted by:
 - `bd prune` and `bd purge` (including `--wisps-plane`), with or without
   `--retain-ids`, their `--dry-run` previews, and
   `POST /v0/beads/issues:sweep`;
-- the decay phase of `bd gc`.
+- the decay phase of `bd gc`;
+- `bd admin cleanup`, with or without `--ephemeral`, which also refuses
+  `--cascade` while the setting names a label, because a cascade deletes
+  dependents past the beads it selected;
+- the stale-closed-issues fix of `bd doctor --fix`, whose check stops
+  counting such beads as cleanable.
 
 They report how many beads they held back: `protected_label_skipped` under
-`--json`, and a `Skipping N ... carrying a protected label` line otherwise.
+`--json`, and a `Skipping N ... carrying a protected label` line otherwise
+(`bd doctor --fix` prints `Kept N closed issue(s) carrying a protected
+label`).
 Under `--json`, `bd mol wisp gc` also prints that line on stderr.
 
 **What it means.**
@@ -245,18 +252,19 @@ Under `--json`, `bd mol wisp gc` also prints that line on stderr.
 - It is read from the workspace database only, never from `config.yaml`. If
   bd cannot read it, the command fails and deletes nothing. A
   `labels.protected` key in `config.yaml` (or `BD_LABELS_PROTECTED`) protects
-  nothing, so `bd mol wisp gc`, `bd prune`, `bd purge` and `bd gc` warn that
-  it is ignored.
+  nothing, so `bd mol wisp gc`, `bd prune`, `bd purge`, `bd gc`,
+  `bd admin cleanup` and the `bd doctor` fix warn that it is ignored.
 - The value takes a comma-separated list or a JSON array. `bd config set`
   refuses a bracketed value that is not a JSON array of strings, a non-blank
   value that names no label (`null`, `,`, `[""]`), and a label with a quote,
   bracket or comma in it. `[]` protects nothing, and an empty value unsets
   the key.
 
-**What it does not cover.** `bd admin cleanup`, the stale-closed-issues
-`bd doctor --fix`, the deletes that name what they delete (`bd delete`,
-`bd mol burn`, `bd mol squash` and the like) and `bd sql` do not consult the
-setting.
+**What it does not cover.** The deletes that name what they delete
+(`bd delete`, `bd mol burn`, `bd mol squash` and the like) and `bd sql` do
+not consult the setting. A named delete also takes what hangs under the bead
+it names: `bd delete <id> --cascade` deletes a labelled child, so remove a
+protected bead from a molecule before the molecule is burned or deleted.
 
 Over HTTP, a server that honors the setting advertises
 `issues.sweep.protectedLabels`. Against an older server, which would delete

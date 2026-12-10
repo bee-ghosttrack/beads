@@ -1684,12 +1684,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bd mol wisp gc`, which deleted it and lost the work it carried (ga-g2o).
   With `bd config set labels.protected gt:merge-request`, `bd mol wisp gc` (in
   every mode), `bd prune`, `bd purge` (with or without `--retain-ids`), the
-  sweep endpoint and `bd gc`'s decay hold such beads back and report
-  `protected_label_skipped`. The setting is read from the workspace database;
-  if it cannot be read, the command fails and deletes nothing. A server that
-  honors it advertises `issues.sweep.protectedLabels`; against an older
-  server bd refuses a sweep while the setting names a label. A
-  `labels.protected` key in `config.yaml` is ignored, with a warning.
+  sweep endpoint, `bd gc`'s decay and `bd admin cleanup` hold such beads back
+  and report `protected_label_skipped`. The stale-closed-issues fix of
+  `bd doctor --fix` keeps them as well, and `bd admin cleanup --cascade` is
+  refused while the setting names a label. The setting is read from the
+  workspace database; if it cannot be read, the command fails and deletes
+  nothing. A server that honors it advertises `issues.sweep.protectedLabels`;
+  against an older server bd refuses a sweep while the setting names a label.
+  A `labels.protected` key in `config.yaml` is ignored, with a warning.
   Reported by @ByteCreation in #8747; the protected-label rule for
   `bd mol wisp gc` was first proposed by @mtccressall in #6266 (carried as
   #8062).

@@ -1591,7 +1591,8 @@ func RetainedTypesYAMLWarning() string {
 // config.yaml (or BD_LABELS_PROTECTED), or "" when there is none. The setting
 // is read from the workspace database only, for the reason types.retained is,
 // so every command that honors it (`bd mol wisp gc`, `bd purge`, `bd prune`,
-// `bd gc`'s decay) prints this before it selects: the key here would otherwise
+// `bd gc`'s decay, `bd admin cleanup`, the stale-closed `bd doctor` fix)
+// prints this before it selects: the key here would otherwise
 // look like protection while protecting nothing. The warning is the one
 // GH#8062 (building on GH#6266) gives for its wisp.protected_labels key.
 func ProtectedLabelsYAMLWarning() string {
