@@ -29,7 +29,7 @@ func runDuplicatesProxiedServer(ctx context.Context, autoMerge, dryRun bool) err
 	}
 
 	refCounts := countReferences(allIssues)
-	depCounts, _ := uw.DependencyUseCase().CountsByIssueIDs(ctx, collectDuplicateGroupIDs(duplicateGroups))
+	depCounts, _ := uw.DependencyUseCase().CountsAcrossPlanes(ctx, collectDuplicateGroupIDs(duplicateGroups))
 	structuralScores := buildStructuralScores(duplicateGroups, depCounts)
 
 	return outputDuplicates(duplicateGroups, refCounts, structuralScores, autoMerge, dryRun, nil)

@@ -323,7 +323,7 @@ func (s *uowExportSource) LoadExportRelations(ctx context.Context, issues []*typ
 	// below only need the ids that are wisps right now. Handing them the
 	// whole workspace was pure waste — on a 19k-issue rig with no wisps it
 	// was three 19k-placeholder statements answering nothing (wy-237yfi).
-	// CountsByWispIDs is NOT narrowed: its inbound leg counts wisp -> durable
+	// CountsAcrossPlanes is NOT narrowed: its wisp inbound leg counts wisp -> durable
 	// edges under the durable target's id.
 	// A nil set means membership could NOT be read (the wisps table is
 	// absent, the tolerated case) — never "no wisps": fail open to the full
@@ -365,31 +365,13 @@ func (s *uowExportSource) LoadExportRelations(ctx context.Context, issues []*typ
 	}
 	rel.deps = deps
 
-	depCounts, err := s.uw.DependencyUseCase().CountsByIssueIDs(ctx, allIDs)
+	// Both planes, summed in the use case: a rig without the wisp tables
+	// simply has no wisp-plane edges.
+	depCounts, err := s.uw.DependencyUseCase().CountsAcrossPlanes(ctx, allIDs)
 	if err != nil {
 		return exportRelations{}, fmt.Errorf("load dependency counts: %w", err)
 	}
 	rel.depCounts = depCounts
-	wispDepCounts, err := s.uw.DependencyUseCase().CountsByWispIDs(ctx, allIDs)
-	if err != nil {
-		// A rig without the wisp tables simply has no wisp-plane edges.
-		if !dberrors.IsTableNotExist(err) {
-			return exportRelations{}, fmt.Errorf("load wisp dependency counts: %w", err)
-		}
-	} else {
-		for id, wc := range wispDepCounts {
-			if wc == nil || (wc.DependencyCount == 0 && wc.DependentCount == 0) {
-				continue
-			}
-			c := rel.depCounts[id]
-			if c == nil {
-				c = &types.DependencyCounts{}
-				rel.depCounts[id] = c
-			}
-			c.DependencyCount += wc.DependencyCount
-			c.DependentCount += wc.DependentCount
-		}
-	}
 
 	return rel, nil
 }

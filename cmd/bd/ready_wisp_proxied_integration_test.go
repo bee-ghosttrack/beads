@@ -18,6 +18,19 @@ func TestProxiedServerReadyWisp(t *testing.T) {
 	t.Parallel()
 	bd := buildEmbeddedBD(t)
 
+	t.Run("dependency_counts_sum_both_planes", func(t *testing.T) {
+		t.Parallel()
+		p := newSharedProxiedProject(t, bd, "rwdcp")
+		depCountPlanesScenario(t, func(args ...string) string {
+			t.Helper()
+			stdout, stderr, err := bdProxiedRunBuffers(t, bd, p.dir, args...)
+			if err != nil {
+				t.Fatalf("bd %s: %v\n%s", strings.Join(args, " "), err, stderr)
+			}
+			return stdout
+		})
+	})
+
 	t.Run("claim_include_ephemeral_claims_wisp", func(t *testing.T) {
 		t.Parallel()
 		p := newSharedProxiedProject(t, bd, "rwc")
@@ -370,4 +383,132 @@ func TestProxiedServerReadyWisp(t *testing.T) {
 			t.Errorf("expected 'No open issues' (stats ignores wisps), got: %s", stdout)
 		}
 	})
+}
+
+// The dependency counts a ready, claim or export row carries are summed across
+// the durable and the wisp dependency tables, and the duplicates merge target
+// is scored from the same sum, on the direct store and through the proxied
+// server alike (GH#8829). One scenario runs on both stores, so a route that
+// reads one table alone fails here by its name.
+
+// depCountPlanesCounts walks every JSON value in stdout (one document or
+// JSON lines, with any text before the first value dropped) and returns the
+// dependency_count and dependent_count of the object whose id is id.
+func depCountPlanesCounts(t *testing.T, stdout, id string) (deps, dependents int, found bool) {
+	t.Helper()
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if got, _ := x["id"].(string); got == id {
+				if dc, ok := x["dependency_count"].(float64); ok {
+					dt, _ := x["dependent_count"].(float64)
+					deps, dependents, found = int(dc), int(dt), true
+				}
+			}
+			for _, c := range x {
+				walk(c)
+			}
+		case []any:
+			for _, c := range x {
+				walk(c)
+			}
+		}
+	}
+	if i := strings.IndexAny(stdout, "{["); i > 0 {
+		stdout = stdout[i:]
+	}
+	dec := json.NewDecoder(strings.NewReader(stdout))
+	for {
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			break
+		}
+		walk(v)
+	}
+	return deps, dependents, found
+}
+
+// depCountPlanesScenario builds one fixture through run, which executes bd
+// and returns its stdout, and requires the same counts of every route.
+//
+//	X  durable, blocked by B (closed); D (durable) and W (wisp) depend on it
+//	R  wisp, blocked by B (closed)
+//
+// X is 1 outgoing and 2 incoming, R is 1 outgoing and 0 incoming. A route
+// that reads the durable table alone reports X as 1,1 and R as 0,0.
+func depCountPlanesScenario(t *testing.T, run func(args ...string) string) {
+	create := func(args ...string) string {
+		t.Helper()
+		out := run(append([]string{"create", "--json"}, args...)...)
+		var got struct {
+			ID string `json:"id"`
+		}
+		start := strings.Index(out, "{")
+		if start < 0 {
+			t.Fatalf("create %v printed no JSON: %s", args, out)
+		}
+		if err := json.Unmarshal([]byte(out[start:]), &got); err != nil || got.ID == "" {
+			t.Fatalf("create %v: %v\n%s", args, err, out)
+		}
+		return got.ID
+	}
+	x := create("Counted durable row", "--type", "task", "--label", "planes-x")
+	d := create("Durable dependent", "--type", "task")
+	w := create("Wisp dependent", "--type", "task", "--ephemeral")
+	b := create("Blocker that is closed", "--type", "task")
+	r := create("Counted wisp row", "--type", "task", "--ephemeral", "--label", "planes-r")
+	run("dep", "add", d, x)
+	run("dep", "add", w, x)
+	run("dep", "add", x, b)
+	run("dep", "add", r, b)
+	run("close", b)
+
+	// Two rows with the same content form a duplicate group. With no edge on
+	// either, the merge target is the smaller id; a wisp that depends on the
+	// larger id must move the target there, because a dependent weighs 3.
+	dupA := create("Same content twice", "--type", "bug", "--description", "one body")
+	dupB := create("Same content twice", "--type", "bug", "--description", "one body")
+	larger := dupA
+	if dupB > dupA {
+		larger = dupB
+	}
+	dupWisp := create("Wisp that depends on a duplicate", "--type", "task", "--ephemeral")
+	run("dep", "add", dupWisp, larger)
+
+	want := func(label, id string, wantDeps, wantDependents int, args ...string) {
+		t.Helper()
+		out := run(args...)
+		deps, dependents, found := depCountPlanesCounts(t, out, id)
+		if !found {
+			t.Errorf("%s: no row for %s with a dependency_count in: %s", label, id, out)
+			return
+		}
+		if deps != wantDeps || dependents != wantDependents {
+			t.Errorf("%s: dependency_count, dependent_count = %d, %d; want %d, %d (both dependency tables summed)",
+				label, deps, dependents, wantDeps, wantDependents)
+		}
+	}
+	want("ready --explain, durable row", x, 1, 2, "ready", "--explain", "--json", "--label", "planes-x")
+	want("export, durable row", x, 1, 2, "export")
+
+	var dups struct {
+		Groups []struct {
+			SuggestedTarget string `json:"suggested_target"`
+		} `json:"groups"`
+	}
+	dupOut := run("duplicates", "--json")
+	if err := json.Unmarshal([]byte(dupOut), &dups); err != nil {
+		t.Fatalf("duplicates --json: %v\n%s", err, dupOut)
+	}
+	if len(dups.Groups) != 1 {
+		t.Fatalf("duplicates --json: %d groups, want 1: %s", len(dups.Groups), dupOut)
+	}
+	if got := dups.Groups[0].SuggestedTarget; got != larger {
+		t.Errorf("duplicates: suggested_target = %s, want %s, the row a wisp depends on", got, larger)
+	}
+
+	// The claims come last: each takes its row out of the ready set.
+	want("ready --claim, durable row", x, 1, 2, "ready", "--claim", "--json", "--label", "planes-x")
+	want("ready --claim, wisp row", r, 1, 0, "ready", "--claim", "--json", "--include-ephemeral", "--label", "planes-r")
 }

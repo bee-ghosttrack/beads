@@ -1741,6 +1741,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Through the proxied server, `bd ready --explain`, `bd ready --claim` and
+  `bd duplicates` count dependency edges in both planes.** On a
+  proxied-server workspace the three read a row's `dependency_count` and
+  `dependent_count` from the durable dependency table alone. A wisp that
+  depends on an issue was not counted, a claimed wisp reported zero for its
+  own blockers, and `bd duplicates` could suggest a different merge target
+  than a direct store did for the same rows. They now sum the durable and the
+  wisp table, as a direct store and `bd export` already did (GH#8829).
+
 - **A claim lost on a `bd connect` workspace names its holder, in one line.**
   `bd update --claim` of a bead another actor holds printed the wire
   diagnostic, `Error updating <id>: updateIssue: bd serve at <url> answered

@@ -186,11 +186,12 @@ func TestRecordingDependencyUseCaseCoversItsSurface(t *testing.T) {
 	reads := "reads the graph, changes none"
 	assertPartition(t, "DependencyUseCase", interfaceMethods(reflect.TypeOf((*domain.DependencyUseCase)(nil)).Elem()),
 		reflect.TypeOf((*recordingDepUC)(nil)), map[string]string{
-			"CountByIssueID":   reads,
-			"CountEdges":       reads,
-			"CountByWispID":    reads,
-			"CountsByIssueIDs": reads,
-			"CountsByWispIDs":  reads,
+			"CountByIssueID":     reads,
+			"CountEdges":         reads,
+			"CountByWispID":      reads,
+			"CountsByIssueIDs":   reads,
+			"CountsByWispIDs":    reads,
+			"CountsAcrossPlanes": reads,
 			// The two halves of the whole-graph gate issueops.BatchApplier
 			// re-runs at the end of a mixed request. Both are repository PROBES
 			// — an ancestry walk and a reachability walk — so there is nothing

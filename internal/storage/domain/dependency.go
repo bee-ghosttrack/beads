@@ -221,6 +221,14 @@ type DependencyUseCase interface {
 	IterWithIssueMetadata(ctx context.Context, issueID string, filter DepListFilter) (storage.Iter[types.IssueWithDependencyMetadata], error)
 	CountByIssueID(ctx context.Context, issueID string, filter DepListFilter) (int64, error)
 	CountsByIssueIDs(ctx context.Context, issueIDs []string) (map[string]*types.DependencyCounts, error)
+	// CountsAcrossPlanes returns, for each id, its outgoing and incoming edge
+	// counts summed over the durable and the wisp dependency tables: the
+	// numbers the direct store's GetDependencyCounts returns for the same
+	// ids. CountsByIssueIDs and CountsByWispIDs each read one table for
+	// both directions, so a caller that reports a row's counts wants this
+	// one (GH#8829). A database without the wisp tables has no wisp-plane
+	// edges, and the durable counts are returned alone.
+	CountsAcrossPlanes(ctx context.Context, ids []string) (map[string]*types.DependencyCounts, error)
 	GetBlockingInfo(ctx context.Context, issueIDs []string) (BlockingInfo, error)
 	IsBlocked(ctx context.Context, issueID string) (bool, []string, error)
 	// IsBlockedBatch is the repository read of the same name: the stored
@@ -618,6 +626,33 @@ func (u *dependencyUseCaseImpl) CountsByIssueIDs(ctx context.Context, issueIDs [
 
 func (u *dependencyUseCaseImpl) CountsByWispIDs(ctx context.Context, wispIDs []string) (map[string]*types.DependencyCounts, error) {
 	return u.counts(ctx, wispIDs, true)
+}
+
+func (u *dependencyUseCaseImpl) CountsAcrossPlanes(ctx context.Context, ids []string) (map[string]*types.DependencyCounts, error) {
+	out, err := u.counts(ctx, ids, false)
+	if err != nil {
+		return nil, err
+	}
+	wisp, err := u.counts(ctx, ids, true)
+	if err != nil {
+		if dberrors.IsTableNotExist(err) {
+			return out, nil
+		}
+		return nil, fmt.Errorf("wisp %w", err)
+	}
+	for id, wc := range wisp {
+		if wc == nil || (wc.DependencyCount == 0 && wc.DependentCount == 0) {
+			continue
+		}
+		c := out[id]
+		if c == nil {
+			c = &types.DependencyCounts{}
+			out[id] = c
+		}
+		c.DependencyCount += wc.DependencyCount
+		c.DependentCount += wc.DependentCount
+	}
+	return out, nil
 }
 
 func (u *dependencyUseCaseImpl) counts(ctx context.Context, ids []string, useWisp bool) (map[string]*types.DependencyCounts, error) {

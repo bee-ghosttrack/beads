@@ -272,7 +272,7 @@ func runReadyProxiedExplain(ctx context.Context, uw uow.UnitOfWork, _ readyInput
 	for i, issue := range readyIssues {
 		readyIDs[i] = issue.ID
 	}
-	depCountsMap, err := uw.DependencyUseCase().CountsByIssueIDs(ctx, readyIDs)
+	depCountsMap, err := uw.DependencyUseCase().CountsAcrossPlanes(ctx, readyIDs)
 	if err != nil {
 		debug.Logf("warning: failed to get dependency counts: %v", err)
 	}

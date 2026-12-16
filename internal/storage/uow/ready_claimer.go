@@ -99,7 +99,7 @@ func ClaimNextInUOW(ctx context.Context, uw UnitOfWork, actor string, filter typ
 // is not a result.
 func hydrateReadyRow(ctx context.Context, uw UnitOfWork, issue *types.Issue) (*types.IssueWithCounts, error) {
 	ids := []string{issue.ID}
-	depCounts, err := uw.DependencyUseCase().CountsByIssueIDs(ctx, ids)
+	depCounts, err := uw.DependencyUseCase().CountsAcrossPlanes(ctx, ids)
 	if err != nil {
 		return nil, fmt.Errorf("hydrate ready row %s: dependency counts: %w", issue.ID, err)
 	}

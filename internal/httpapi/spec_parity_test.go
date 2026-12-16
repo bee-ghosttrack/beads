@@ -2374,19 +2374,25 @@ func TestCountVocabularyIsStatedOnTheTypesAndTheJSONReference(t *testing.T) {
 	for _, field := range []string{"ReadyItem.DependencyCount", "ReadyItem.DependentCount"} {
 		requireTerms(typesFile+" "+field, fieldDocs[field], "`blocks`")
 	}
-	// The explain and claim counts sum both planes on a direct store
-	// (issueops.GetDependencyCountsInTx) and read the durable plane alone
-	// through the proxied server (DependencyUseCase.CountsByIssueIDs).
+	// The explain and claim counts sum both planes on every route: a direct
+	// store through issueops.GetDependencyCountsInTx, the proxied server
+	// through DependencyUseCase.CountsAcrossPlanes (GH#8829).
 	requireOrdered(typesFile+" DependencyCounts", typeDocs["DependencyCounts"],
-		"direct store", "GetDependencyCountsInTx", "sums", "durable and wisp dependency planes")
+		"summed", "durable and wisp dependency planes", "every route")
 	requireOrdered(typesFile+" DependencyCounts", typeDocs["DependencyCounts"],
-		"proxied-server", "CountsByIssueIDs", "durable plane alone", "both directions")
+		"direct store", "GetDependencyCountsInTx", "sums", "proxied-server", "CountsAcrossPlanes", "GH#8829")
 	requireOrdered(typesFile+" ReadyItem", typeDocs["ReadyItem"],
-		"durable and wisp planes", "direct store", "durable plane alone", "proxied-server")
-	// The proxied read is a known difference between the routes, and the
-	// comments must not present it as the contract.
-	requireOrdered(typesFile+" DependencyCounts", typeDocs["DependencyCounts"], "routes", "gap", "GH#8829")
-	requireOrdered(typesFile+" ReadyItem", typeDocs["ReadyItem"], "proxied-server", "gap", "GH#8829")
+		"durable and wisp planes", "direct store", "proxied-server", "alike", "GH#8829")
+	// Before GH#8829 the proxied server read the durable plane alone, and
+	// the comments said so. That sentence must not come back with the sum.
+	for _, name := range []string{"DependencyCounts", "ReadyItem"} {
+		doc := strings.Join(strings.Fields(typeDocs[name]), " ")
+		for _, stale := range []string{"durable plane alone", "is a gap"} {
+			if strings.Contains(doc, stale) {
+				t.Errorf("%s %s still says %q; every route sums both planes (GH#8829):\n%s", typesFile, name, stale, doc)
+			}
+		}
+	}
 
 	const refFile = "../../docs/reference/json-schema.md"
 	raw, err := os.ReadFile(refFile)

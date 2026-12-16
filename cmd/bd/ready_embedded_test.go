@@ -316,6 +316,25 @@ func TestEmbeddedReadyBlockersAndLabels(t *testing.T) {
 	dir, _, _ := bdInit(t, bd, "--prefix", "rd")
 	bdCreate(t, bd, dir, "Ready test issue", "--type", "task")
 
+	// The direct store's half of the scenario the proxied server runs in
+	// TestProxiedServerReadyWisp: both must report the same counts (GH#8829).
+	// It has its own workspace, because it requires exactly one duplicate group.
+	t.Run("dependency_counts_sum_both_planes", func(t *testing.T) {
+		planesDir, _, _ := bdInit(t, bd, "--prefix", "rdcp")
+		depCountPlanesScenario(t, func(args ...string) string {
+			t.Helper()
+			cmd := exec.Command(bd, args...)
+			cmd.Dir = planesDir
+			cmd.Env = bdEnv(planesDir)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("bd %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+			}
+			return stdout.String()
+		})
+	})
+
 	// ===== With Blockers =====
 
 	t.Run("ready_excludes_blocked", func(t *testing.T) {

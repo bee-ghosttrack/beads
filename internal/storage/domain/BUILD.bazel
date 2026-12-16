@@ -41,6 +41,7 @@ go_test(
     srcs = [
         "context_published_test.go",
         "context_test.go",
+        "dependency_counts_across_planes_test.go",
         "infra_types_test.go",
         "insert_explicit_id_test.go",
         "issue_counter_retired_test.go",
